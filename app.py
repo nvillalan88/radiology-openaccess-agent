@@ -159,160 +159,103 @@ def search_radiology_pubmed(query: str, max_results: int = 5) -> str:
     return json.dumps({"articles": articles})
 
 
-# --- Tool 2: Unpaywall ---
-def get_unpaywall_pdf(doi: str, email: str) -> str:
-    if not doi:
-        return json.dumps({"is_oa": False, "error": "No DOI provided"})
-    try:
-        url = f"{UNPAYWALL_BASE_URL}/{doi}"
-        resp = requests.get(url, params={"email": email}, timeout=30)
-        if resp.status_code == 404:
-            return json.dumps({"doi": doi, "is_oa": False, "status": "DOI not found in Unpaywall"})
-        resp.raise_for_status()
-    except Exception as e:
-        return json.dumps({"doi": doi, "is_oa": False, "error": f"Unpaywall request failed: {e}"})
+# --- Tool 2: Consolidated open-access checker ---
+def get_free_pdf(doi: str, pmid: str) -> str:
+    """Check all legal open-access sources at once for a free PDF.
+    Returns the first free PDF link found, or None if no free copy exists."""
+    result = {"doi": doi, "pmid": pmid, "free_pdf_url": None, "sources_checked": [], "sources_found": []}
 
-    data = resp.json()
-    best_loc = data.get("best_oa_location") or {}
-    return json.dumps({
-        "doi": doi,
-        "is_oa": data.get("is_oa"),
-        "pdf_url": best_loc.get("url_for_pdf"),
-        "landing_page": best_loc.get("url"),
-        "host_type": best_loc.get("host_type"),
-        "oa_status": data.get("oa_status"),
-    })
-
-
-# --- Tool 3: PubMed Central (PMC) full-text ---
-def get_pmc_fulltext(pmid: str) -> str:
-    """Check if a free full-text copy exists in PubMed Central via PMID."""
-    if not pmid:
-        return json.dumps({"has_pmc": False, "error": "No PMID provided"})
-    try:
-        resp = _pubmed_get(
-            PUBMED_ELINK_URL,
-            {"dbfrom": "pubmed", "db": "pmc", "id": pmid},
-        )
-    except Exception as e:
-        return json.dumps({"has_pmc": False, "error": f"PMC elink failed: {e}"})
-
-    linksets = resp.get("linksets", [])
-    pmc_ids = []
-    for ls in linksets:
-        for lb in ls.get("linksetdbs", []):
-            pmc_ids.extend(lb.get("links", []))
-
-    if not pmc_ids:
-        return json.dumps({"has_pmc": False, "pmid": pmid})
-
-    pmc_id = pmc_ids[0]
-    return json.dumps({
-        "has_pmc": True,
-        "pmid": pmid,
-        "pmc_id": pmc_id,
-        "pmc_url": f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmc_id}/",
-        "full_text_url": f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmc_id}/pdf/",
-    })
-
-
-# --- Tool 4: Europe PMC ---
-def get_europe_pmc_oa(doi: str) -> str:
-    """Check Europe PMC for free full-text availability via DOI."""
-    if not doi:
-        return json.dumps({"is_oa": False, "error": "No DOI provided"})
-    try:
-        resp = requests.get(
-            EUROPE_PMC_URL,
-            params={"query": f"DOI:{doi}", "format": "json", "resultType": "core"},
-            timeout=30,
-        )
-        resp.raise_for_status()
-    except Exception as e:
-        return json.dumps({"is_oa": False, "error": f"Europe PMC failed: {e}"})
-
-    results = resp.json().get("resultList", {}).get("result", [])
-    if not results:
-        return json.dumps({"is_oa": False, "doi": doi, "status": "Not found in Europe PMC"})
-
-    item = results[0]
-    is_oa = item.get("isOpenAccess", "N") == "Y"
-    in_epmc = item.get("inEPMC", "N") == "Y"
-    in_pmc = item.get("inPMC", "N") == "Y"
-
-    full_text_urls = []
-    for url_obj in item.get("fullTextUrlList", {}).get("fullTextUrl", []):
-        if url_obj.get("availability") == "Free" or url_obj.get("availabilityCode") == "OA":
-            full_text_urls.append(url_obj.get("url"))
-
-    return json.dumps({
-        "doi": doi,
-        "is_oa": is_oa,
-        "in_epmc": in_epmc,
-        "in_pmc": in_pmc,
-        "free_urls": full_text_urls,
-        "pmcid": item.get("pmcid"),
-    })
-
-
-# --- Tool 5: Semantic Scholar ---
-def get_semantic_scholar_oa(doi: str) -> str:
-    """Check Semantic Scholar for open-access PDF via DOI."""
-    if not doi:
-        return json.dumps({"is_oa": False, "error": "No DOI provided"})
-    try:
-        resp = requests.get(
-            f"{SEMANTIC_SCHOLAR_URL}/DOI:{doi}",
-            params={"fields": "openAccessPdf,isOpenAccess,title"},
-            timeout=30,
-        )
-        if resp.status_code == 404:
-            return json.dumps({"is_oa": False, "doi": doi, "status": "Not found in Semantic Scholar"})
-        resp.raise_for_status()
-    except Exception as e:
-        return json.dumps({"is_oa": False, "error": f"Semantic Scholar failed: {e}"})
-
-    data = resp.json()
-    oa_pdf = data.get("openAccessPdf") or {}
-    return json.dumps({
-        "doi": doi,
-        "is_oa": data.get("isOpenAccess", False),
-        "pdf_url": oa_pdf.get("url"),
-        "license": oa_pdf.get("license"),
-        "status": oa_pdf.get("status"),
-    })
-
-
-# --- Tool 6: Preprint servers (medRxiv/bioRxiv) ---
-def get_preprint(doi: str) -> str:
-    """Check if a DOI is a preprint on medRxiv or bioRxiv, or has a preprint version."""
-    if not doi:
-        return json.dumps({"found": False, "error": "No DOI provided"})
-
-    for server in ["medrxiv", "biorxiv"]:
+    # 1) Unpaywall
+    if doi:
         try:
-            resp = requests.get(f"{BIORXIV_URL}/{server}/{doi}", timeout=15)
+            resp = requests.get(f"{UNPAYWALL_BASE_URL}/{doi}", params={"email": unpaywall_email}, timeout=15)
             if resp.status_code == 200:
-                collection = resp.json().get("collection", [])
-                if collection:
-                    item = collection[0]
-                    return json.dumps({
-                        "found": True,
-                        "server": server,
-                        "doi": doi,
-                        "title": item.get("title"),
-                        "abstract": item.get("abstract", "")[:300],
-                        "pdf_url": f"https://www.{server}.org/content/{doi}v1.full.pdf",
-                        "landing_page": f"https://www.{server}.org/content/{doi}v1",
-                        "published": item.get("date", ""),
-                    })
+                data = resp.json()
+                loc = data.get("best_oa_location") or {}
+                pdf_url = loc.get("url_for_pdf")
+                result["sources_checked"].append("Unpaywall")
+                if pdf_url:
+                    result["free_pdf_url"] = pdf_url
+                    result["sources_found"].append("Unpaywall")
+                    return json.dumps(result)
         except Exception:
-            pass
+            result["sources_checked"].append("Unpaywall (error)")
 
-    return json.dumps({"found": False, "doi": doi})
+    # 2) PubMed Central (PMC)
+    if pmid:
+        try:
+            resp = _pubmed_get(PUBMED_ELINK_URL, {"dbfrom": "pubmed", "db": "pmc", "id": pmid})
+            pmc_ids = []
+            for ls in resp.get("linksets", []):
+                for lb in ls.get("linksetdbs", []):
+                    pmc_ids.extend(lb.get("links", []))
+            result["sources_checked"].append("PubMed Central")
+            if pmc_ids:
+                pmc_url = f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmc_ids[0]}/pdf/"
+                result["free_pdf_url"] = pmc_url
+                result["sources_found"].append("PubMed Central")
+                return json.dumps(result)
+        except Exception:
+            result["sources_checked"].append("PubMed Central (error)")
+
+    # 3) Europe PMC
+    if doi:
+        try:
+            resp = requests.get(
+                EUROPE_PMC_URL,
+                params={"query": f"DOI:{doi}", "format": "json", "resultType": "core"},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                results = resp.json().get("resultList", {}).get("result", [])
+                result["sources_checked"].append("Europe PMC")
+                if results:
+                    item = results[0]
+                    for url_obj in item.get("fullTextUrlList", {}).get("fullTextUrl", []):
+                        if url_obj.get("availability") == "Free" or url_obj.get("availabilityCode") == "OA":
+                            result["free_pdf_url"] = url_obj.get("url")
+                            result["sources_found"].append("Europe PMC")
+                            return json.dumps(result)
+        except Exception:
+            result["sources_checked"].append("Europe PMC (error)")
+
+    # 4) Semantic Scholar
+    if doi:
+        try:
+            resp = requests.get(
+                f"{SEMANTIC_SCHOLAR_URL}/DOI:{doi}",
+                params={"fields": "openAccessPdf,isOpenAccess"},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                oa_pdf = data.get("openAccessPdf") or {}
+                result["sources_checked"].append("Semantic Scholar")
+                if oa_pdf.get("url"):
+                    result["free_pdf_url"] = oa_pdf.get("url")
+                    result["sources_found"].append("Semantic Scholar")
+                    return json.dumps(result)
+        except Exception:
+            result["sources_checked"].append("Semantic Scholar (error)")
+
+    # 5) Preprint servers (medRxiv/bioRxiv)
+    if doi:
+        for server in ["medrxiv", "biorxiv"]:
+            try:
+                resp = requests.get(f"{BIORXIV_URL}/{server}/{doi}", timeout=10)
+                if resp.status_code == 200 and resp.json().get("collection"):
+                    result["sources_checked"].append(f"{server}")
+                    result["free_pdf_url"] = f"https://www.{server}.org/content/{doi}v1.full.pdf"
+                    result["sources_found"].append(f"{server}")
+                    return json.dumps(result)
+            except Exception:
+                pass
+        result["sources_checked"].append("medRxiv/bioRxiv")
+
+    return json.dumps(result)
 
 
-# --- Tool 7: Google Scholar link ---
+# --- Tool 3: Google Scholar link ---
 def get_google_scholar_link(query: str) -> str:
     """Generate a Google Scholar search URL for finding additional free copies."""
     scholar_url = f"https://scholar.google.com/scholar?q={query.replace(' ', '+')}"
@@ -327,7 +270,7 @@ tools = [
             "name": "search_radiology_pubmed",
             "description": (
                 "Search PubMed for articles in Radiology, RadioGraphics, and AJNR "
-                "to retrieve titles, dates, and DOIs."
+                "to retrieve titles, dates, DOIs, and PMIDs."
             ),
             "parameters": {
                 "type": "object",
@@ -342,31 +285,17 @@ tools = [
     {
         "type": "function",
         "function": {
-            "name": "get_unpaywall_pdf",
+            "name": "get_free_pdf",
             "description": (
-                "Query Unpaywall API using an article DOI to check for a free "
-                "open-access PDF link."
+                "Check ALL legal open-access sources at once for a free PDF: "
+                "Unpaywall, PubMed Central, Europe PMC, Semantic Scholar, and medRxiv/bioRxiv. "
+                "Returns the first free PDF link found, or null if no free copy exists. "
+                "Call this ONCE per article with both DOI and PMID."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "doi": {"type": "string", "description": "Article DOI, e.g. 10.1148/rg.2023220105"},
-                },
-                "required": ["doi"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_pmc_fulltext",
-            "description": (
-                "Check if a free full-text copy exists in PubMed Central (PMC) "
-                "using the article PMID."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
+                    "doi": {"type": "string", "description": "Article DOI (may be null if not available)"},
                     "pmid": {"type": "string", "description": "PubMed ID of the article"},
                 },
                 "required": ["pmid"],
@@ -376,62 +305,11 @@ tools = [
     {
         "type": "function",
         "function": {
-            "name": "get_europe_pmc_oa",
-            "description": (
-                "Check Europe PMC for free full-text availability using the article DOI. "
-                "Europe PMC often has free copies that Unpaywall misses."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "doi": {"type": "string", "description": "Article DOI"},
-                },
-                "required": ["doi"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_semantic_scholar_oa",
-            "description": (
-                "Check Semantic Scholar for open-access PDF using the article DOI. "
-                "May find copies on publisher websites or institutional repositories."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "doi": {"type": "string", "description": "Article DOI"},
-                },
-                "required": ["doi"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_preprint",
-            "description": (
-                "Check if a preprint version exists on medRxiv or bioRxiv using the DOI. "
-                "Preprints are always free to read."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "doi": {"type": "string", "description": "Article DOI"},
-                },
-                "required": ["doi"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "get_google_scholar_link",
             "description": (
                 "Generate a Google Scholar search URL for a query. "
-                "Use this as a last resort to find free copies that other sources missed. "
-                "Present the URL so the user can click it to search manually."
+                "Use this ONCE at the end as a fallback for the user to search manually "
+                "for any articles where no free copy was found."
             ),
             "parameters": {
                 "type": "object",
@@ -446,11 +324,7 @@ tools = [
 
 TOOL_FUNCS = {
     "search_radiology_pubmed": lambda args: search_radiology_pubmed(**args),
-    "get_unpaywall_pdf": lambda args: get_unpaywall_pdf(args.get("doi"), unpaywall_email),
-    "get_pmc_fulltext": lambda args: get_pmc_fulltext(args.get("pmid")),
-    "get_europe_pmc_oa": lambda args: get_europe_pmc_oa(args.get("doi")),
-    "get_semantic_scholar_oa": lambda args: get_semantic_scholar_oa(args.get("doi")),
-    "get_preprint": lambda args: get_preprint(args.get("doi")),
+    "get_free_pdf": lambda args: get_free_pdf(args.get("doi", ""), args.get("pmid", "")),
     "get_google_scholar_link": lambda args: get_google_scholar_link(args.get("query")),
 }
 
@@ -585,21 +459,17 @@ if st.session_state.get("_trigger") and user_query:
                 "role": "system",
                 "content": (
                     "You are Jan's personal radiology research assistant. "
-                    "Always search PubMed first to get articles with PMIDs and DOIs. "
-                    "Then for EVERY article found, check ALL of these open-access sources in order: "
-                    "1) Unpaywall (via DOI) "
-                    "2) PubMed Central / PMC (via PMID) "
-                    "3) Europe PMC (via DOI) "
-                    "4) Semantic Scholar (via DOI) "
-                    "5) Preprint servers medRxiv/bioRxiv (via DOI) "
-                    "Only call get_google_scholar_link once at the end as a fallback for the user. "
-                    "Present results clearly: for each article show title, journal, date, PubMed link, "
-                    "and the FIRST free PDF link you find across all sources. "
-                    "If a free copy exists on multiple sources, just show one link. "
-                    "If NO free copy is found after checking ALL sources, say 'No free copy found' "
-                    "and provide the PubMed abstract link instead. "
-                    "Format with clear headings and bullet points. "
-                    "Be honest — never claim a copy is free if the API says otherwise."
+                    "Step 1: Search PubMed to get articles with PMIDs and DOIs. "
+                    "Step 2: For EVERY article, call get_free_pdf once with its PMID and DOI. "
+                    "This function checks all 5 legal OA sources at once (Unpaywall, PMC, "
+                    "Europe PMC, Semantic Scholar, medRxiv/bioRxiv) and returns the first "
+                    "free PDF link found. "
+                    "Step 3: If any articles had no free copy, call get_google_scholar_link "
+                    "ONCE with the original search query as a fallback. "
+                    "Present results: for each article show title, journal, date, PubMed link, "
+                    "and the free PDF link if found. If no free copy, say 'No free copy found' "
+                    "and include the Google Scholar link. "
+                    "Format with clear headings and bullet points."
                 ),
             },
             {"role": "user", "content": f"Find relevant publications for: {user_query}"},
@@ -628,15 +498,9 @@ if st.session_state.get("_trigger") and user_query:
             for tool_call in msg.tool_calls:
                 fn_name = tool_call.function.name
                 if fn_name == "search_radiology_pubmed":
-                    progress.update(label="Found articles — now checking free PDF sources...")
-                elif fn_name == "get_pmc_fulltext":
-                    progress.update(label="Checking PubMed Central for free full-text...")
-                elif fn_name == "get_europe_pmc_oa":
-                    progress.update(label="Checking Europe PMC for open-access copies...")
-                elif fn_name == "get_semantic_scholar_oa":
-                    progress.update(label="Checking Semantic Scholar for free PDFs...")
-                elif fn_name == "get_preprint":
-                    progress.update(label="Checking medRxiv & bioRxiv for preprints...")
+                    progress.update(label="Found articles — checking free PDF sources...")
+                elif fn_name == "get_free_pdf":
+                    progress.update(label="Checking Unpaywall, PMC, Europe PMC, Semantic Scholar & preprints...")
                 elif fn_name == "get_google_scholar_link":
                     progress.update(label="Generating Google Scholar fallback link...")
 
