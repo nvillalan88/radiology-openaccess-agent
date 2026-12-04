@@ -1,0 +1,6 @@
+streamlit
+openai
+requests
+mcp[cli]
+python-docx
+reportlab
