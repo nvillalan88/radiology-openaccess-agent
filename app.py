@@ -35,7 +35,7 @@ RADIOLOGY_JOURNALS = (
 
 # --- Page config ---
 st.set_page_config(
-    page_title="Radiology Research Agent",
+    page_title="Jan's Second Opinion",
     page_icon="🩻",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -228,7 +228,7 @@ TOOL_FUNCS = {
 # --- Export helpers ---
 def _summary_to_docx(query: str, summary: str) -> bytes:
     doc = Document()
-    doc.add_heading("Radiology Research Summary", 0)
+    doc.add_heading("Jan's Second Opinion — Radiology Summary", 0)
     doc.add_paragraph("Prepared for: Jan")
     doc.add_paragraph(f"Search query: {query}")
     doc.add_paragraph(f"Date: {time.strftime('%Y-%m-%d %H:%M')}")
@@ -254,7 +254,7 @@ def _summary_to_pdf(query: str, summary: str) -> bytes:
         spaceAfter=6,
     ))
     story = [
-        Paragraph("<b>Radiology Research Summary</b>", styles["Title"]),
+        Paragraph("<b>Jan's Second Opinion — Radiology Summary</b>", styles["Title"]),
         Spacer(1, 0.3 * cm),
         Paragraph("Prepared for: Jan", styles["Normal"]),
         Paragraph(f"Search query: {query}", styles["Normal"]),
@@ -282,7 +282,7 @@ def _summary_to_pdf(query: str, summary: str) -> bytes:
 # ===================== UI =====================
 
 # Header
-st.markdown("# 🩻 Radiology Research Agent")
+st.markdown("# 🩻 Jan's Second Opinion")
 st.markdown(
     "Hi Jan — this tool searches three radiology journals "
     "(*Radiology*, *RadioGraphics*, and *AJNR*) on PubMed, "
@@ -430,7 +430,7 @@ if st.session_state.last_summary:
         st.download_button(
             "📄 Download PDF",
             data=_summary_to_pdf(st.session_state.last_query, st.session_state.last_summary),
-            file_name=f"radiology_summary_{time.strftime('%Y%m%d_%H%M')}.pdf",
+            file_name=f"jans_second_opinion_{time.strftime('%Y%m%d_%H%M')}.pdf",
             mime="application/pdf",
             use_container_width=True,
         )
@@ -438,7 +438,7 @@ if st.session_state.last_summary:
         st.download_button(
             "📝 Download Word",
             data=_summary_to_docx(st.session_state.last_query, st.session_state.last_summary),
-            file_name=f"radiology_summary_{time.strftime('%Y%m%d_%H%M')}.docx",
+            file_name=f"jans_second_opinion_{time.strftime('%Y%m%d_%H%M')}.docx",
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             use_container_width=True,
         )
