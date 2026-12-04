@@ -25,7 +25,11 @@ if _env_file.exists():
 # --- Constants ---
 PUBMED_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
 PUBMED_ESUMMARY_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+PUBMED_ELINK_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi"
 UNPAYWALL_BASE_URL = "https://api.unpaywall.org/v2"
+EUROPE_PMC_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper"
+BIORXIV_URL = "https://api.biorxiv.org/details"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "google/gemini-3.1-flash-lite"
 RADIOLOGY_JOURNALS = (
@@ -180,6 +184,141 @@ def get_unpaywall_pdf(doi: str, email: str) -> str:
     })
 
 
+# --- Tool 3: PubMed Central (PMC) full-text ---
+def get_pmc_fulltext(pmid: str) -> str:
+    """Check if a free full-text copy exists in PubMed Central via PMID."""
+    if not pmid:
+        return json.dumps({"has_pmc": False, "error": "No PMID provided"})
+    try:
+        resp = _pubmed_get(
+            PUBMED_ELINK_URL,
+            {"dbfrom": "pubmed", "db": "pmc", "id": pmid},
+        )
+    except Exception as e:
+        return json.dumps({"has_pmc": False, "error": f"PMC elink failed: {e}"})
+
+    linksets = resp.get("linksets", [])
+    pmc_ids = []
+    for ls in linksets:
+        for lb in ls.get("linksetdbs", []):
+            pmc_ids.extend(lb.get("links", []))
+
+    if not pmc_ids:
+        return json.dumps({"has_pmc": False, "pmid": pmid})
+
+    pmc_id = pmc_ids[0]
+    return json.dumps({
+        "has_pmc": True,
+        "pmid": pmid,
+        "pmc_id": pmc_id,
+        "pmc_url": f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmc_id}/",
+        "full_text_url": f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmc_id}/pdf/",
+    })
+
+
+# --- Tool 4: Europe PMC ---
+def get_europe_pmc_oa(doi: str) -> str:
+    """Check Europe PMC for free full-text availability via DOI."""
+    if not doi:
+        return json.dumps({"is_oa": False, "error": "No DOI provided"})
+    try:
+        resp = requests.get(
+            EUROPE_PMC_URL,
+            params={"query": f"DOI:{doi}", "format": "json", "resultType": "core"},
+            timeout=30,
+        )
+        resp.raise_for_status()
+    except Exception as e:
+        return json.dumps({"is_oa": False, "error": f"Europe PMC failed: {e}"})
+
+    results = resp.json().get("resultList", {}).get("result", [])
+    if not results:
+        return json.dumps({"is_oa": False, "doi": doi, "status": "Not found in Europe PMC"})
+
+    item = results[0]
+    is_oa = item.get("isOpenAccess", "N") == "Y"
+    in_epmc = item.get("inEPMC", "N") == "Y"
+    in_pmc = item.get("inPMC", "N") == "Y"
+
+    full_text_urls = []
+    for url_obj in item.get("fullTextUrlList", {}).get("fullTextUrl", []):
+        if url_obj.get("availability") == "Free" or url_obj.get("availabilityCode") == "OA":
+            full_text_urls.append(url_obj.get("url"))
+
+    return json.dumps({
+        "doi": doi,
+        "is_oa": is_oa,
+        "in_epmc": in_epmc,
+        "in_pmc": in_pmc,
+        "free_urls": full_text_urls,
+        "pmcid": item.get("pmcid"),
+    })
+
+
+# --- Tool 5: Semantic Scholar ---
+def get_semantic_scholar_oa(doi: str) -> str:
+    """Check Semantic Scholar for open-access PDF via DOI."""
+    if not doi:
+        return json.dumps({"is_oa": False, "error": "No DOI provided"})
+    try:
+        resp = requests.get(
+            f"{SEMANTIC_SCHOLAR_URL}/DOI:{doi}",
+            params={"fields": "openAccessPdf,isOpenAccess,title"},
+            timeout=30,
+        )
+        if resp.status_code == 404:
+            return json.dumps({"is_oa": False, "doi": doi, "status": "Not found in Semantic Scholar"})
+        resp.raise_for_status()
+    except Exception as e:
+        return json.dumps({"is_oa": False, "error": f"Semantic Scholar failed: {e}"})
+
+    data = resp.json()
+    oa_pdf = data.get("openAccessPdf") or {}
+    return json.dumps({
+        "doi": doi,
+        "is_oa": data.get("isOpenAccess", False),
+        "pdf_url": oa_pdf.get("url"),
+        "license": oa_pdf.get("license"),
+        "status": oa_pdf.get("status"),
+    })
+
+
+# --- Tool 6: Preprint servers (medRxiv/bioRxiv) ---
+def get_preprint(doi: str) -> str:
+    """Check if a DOI is a preprint on medRxiv or bioRxiv, or has a preprint version."""
+    if not doi:
+        return json.dumps({"found": False, "error": "No DOI provided"})
+
+    for server in ["medrxiv", "biorxiv"]:
+        try:
+            resp = requests.get(f"{BIORXIV_URL}/{server}/{doi}", timeout=15)
+            if resp.status_code == 200:
+                collection = resp.json().get("collection", [])
+                if collection:
+                    item = collection[0]
+                    return json.dumps({
+                        "found": True,
+                        "server": server,
+                        "doi": doi,
+                        "title": item.get("title"),
+                        "abstract": item.get("abstract", "")[:300],
+                        "pdf_url": f"https://www.{server}.org/content/{doi}v1.full.pdf",
+                        "landing_page": f"https://www.{server}.org/content/{doi}v1",
+                        "published": item.get("date", ""),
+                    })
+        except Exception:
+            pass
+
+    return json.dumps({"found": False, "doi": doi})
+
+
+# --- Tool 7: Google Scholar link ---
+def get_google_scholar_link(query: str) -> str:
+    """Generate a Google Scholar search URL for finding additional free copies."""
+    scholar_url = f"https://scholar.google.com/scholar?q={query.replace(' ', '+')}"
+    return json.dumps({"google_scholar_url": scholar_url})
+
+
 # --- Tool definitions ---
 tools = [
     {
@@ -217,11 +356,102 @@ tools = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_pmc_fulltext",
+            "description": (
+                "Check if a free full-text copy exists in PubMed Central (PMC) "
+                "using the article PMID."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pmid": {"type": "string", "description": "PubMed ID of the article"},
+                },
+                "required": ["pmid"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_europe_pmc_oa",
+            "description": (
+                "Check Europe PMC for free full-text availability using the article DOI. "
+                "Europe PMC often has free copies that Unpaywall misses."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "doi": {"type": "string", "description": "Article DOI"},
+                },
+                "required": ["doi"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_semantic_scholar_oa",
+            "description": (
+                "Check Semantic Scholar for open-access PDF using the article DOI. "
+                "May find copies on publisher websites or institutional repositories."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "doi": {"type": "string", "description": "Article DOI"},
+                },
+                "required": ["doi"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_preprint",
+            "description": (
+                "Check if a preprint version exists on medRxiv or bioRxiv using the DOI. "
+                "Preprints are always free to read."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "doi": {"type": "string", "description": "Article DOI"},
+                },
+                "required": ["doi"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_google_scholar_link",
+            "description": (
+                "Generate a Google Scholar search URL for a query. "
+                "Use this as a last resort to find free copies that other sources missed. "
+                "Present the URL so the user can click it to search manually."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query, e.g. article title or keywords"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
 
 TOOL_FUNCS = {
     "search_radiology_pubmed": lambda args: search_radiology_pubmed(**args),
     "get_unpaywall_pdf": lambda args: get_unpaywall_pdf(args.get("doi"), unpaywall_email),
+    "get_pmc_fulltext": lambda args: get_pmc_fulltext(args.get("pmid")),
+    "get_europe_pmc_oa": lambda args: get_europe_pmc_oa(args.get("doi")),
+    "get_semantic_scholar_oa": lambda args: get_semantic_scholar_oa(args.get("doi")),
+    "get_preprint": lambda args: get_preprint(args.get("doi")),
+    "get_google_scholar_link": lambda args: get_google_scholar_link(args.get("query")),
 }
 
 
@@ -286,7 +516,8 @@ st.markdown("# 🩻 Jan's Second Opinion")
 st.markdown(
     "Hi Jan — this tool searches three radiology journals "
     "(*Radiology*, *RadioGraphics*, and *AJNR*) on PubMed, "
-    "then checks each result against Unpaywall for a free, legal open-access PDF."
+    "then checks **six legal open-access sources** for free PDFs: "
+    "Unpaywall, PubMed Central, Europe PMC, Semantic Scholar, medRxiv/bioRxiv, and Google Scholar."
 )
 
 # How it works (collapsed by default)
@@ -300,14 +531,16 @@ with st.expander("How to use this — click to expand"):
 
 **What you'll get:**
 - A list of matching articles with title, journal, publication date, and a PubMed link
-- For each article, a check whether a free open-access PDF exists
-- If a free PDF is found, a direct download link
-- If no free copy exists (common for recent RSNA/AJNR articles), you'll still get the abstract link on PubMed
+- For each article, the AI checks six legal sources for a free PDF: Unpaywall, PubMed Central, Europe PMC, Semantic Scholar, medRxiv/bioRxiv
+- If a free PDF is found on any source, a direct download link
+- If no free copy exists anywhere, you'll still get the PubMed abstract link and a Google Scholar fallback link to search manually
+- An AI-written summary of all findings
 
 **Tips:**
 - Be specific — *"vessel wall imaging in intracranial aneurysms"* finds more relevant papers than just *"aneurysm"*
 - If you get too few results, broaden the terms
 - The AI reads the results and writes a summary for you — you don't need to scan through them yourself
+- Not every article will have a free copy — RSNA/AJNR journals are subscription-based with 12-month embargoes. Older articles are more likely to be available for free.
 """)
 
 st.markdown("")
@@ -352,11 +585,21 @@ if st.session_state.get("_trigger") and user_query:
                 "role": "system",
                 "content": (
                     "You are Jan's personal radiology research assistant. "
-                    "Always search PubMed first, then check Unpaywall for every returned DOI. "
-                    "Present results clearly with title, journal, date, PubMed link, and "
-                    "direct clickable links to any free open-access PDFs found. "
-                    "If no OA copy exists, say so honestly. "
-                    "Format with clear headings and bullet points."
+                    "Always search PubMed first to get articles with PMIDs and DOIs. "
+                    "Then for EVERY article found, check ALL of these open-access sources in order: "
+                    "1) Unpaywall (via DOI) "
+                    "2) PubMed Central / PMC (via PMID) "
+                    "3) Europe PMC (via DOI) "
+                    "4) Semantic Scholar (via DOI) "
+                    "5) Preprint servers medRxiv/bioRxiv (via DOI) "
+                    "Only call get_google_scholar_link once at the end as a fallback for the user. "
+                    "Present results clearly: for each article show title, journal, date, PubMed link, "
+                    "and the FIRST free PDF link you find across all sources. "
+                    "If a free copy exists on multiple sources, just show one link. "
+                    "If NO free copy is found after checking ALL sources, say 'No free copy found' "
+                    "and provide the PubMed abstract link instead. "
+                    "Format with clear headings and bullet points. "
+                    "Be honest — never claim a copy is free if the API says otherwise."
                 ),
             },
             {"role": "user", "content": f"Find relevant publications for: {user_query}"},
@@ -385,9 +628,17 @@ if st.session_state.get("_trigger") and user_query:
             for tool_call in msg.tool_calls:
                 fn_name = tool_call.function.name
                 if fn_name == "search_radiology_pubmed":
-                    progress.update(label="Found articles — now checking Unpaywall for free PDFs...")
-                elif fn_name == "get_unpaywall_pdf":
-                    progress.update(label="Checking Unpaywall for open-access copies...")
+                    progress.update(label="Found articles — now checking free PDF sources...")
+                elif fn_name == "get_pmc_fulltext":
+                    progress.update(label="Checking PubMed Central for free full-text...")
+                elif fn_name == "get_europe_pmc_oa":
+                    progress.update(label="Checking Europe PMC for open-access copies...")
+                elif fn_name == "get_semantic_scholar_oa":
+                    progress.update(label="Checking Semantic Scholar for free PDFs...")
+                elif fn_name == "get_preprint":
+                    progress.update(label="Checking medRxiv & bioRxiv for preprints...")
+                elif fn_name == "get_google_scholar_link":
+                    progress.update(label="Generating Google Scholar fallback link...")
 
                 try:
                     fn_args = json.loads(tool_call.function.arguments)
