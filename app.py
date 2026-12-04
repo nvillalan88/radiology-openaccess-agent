@@ -119,10 +119,15 @@ def _pubmed_get(url, params):
     return r.json()
 
 
-def search_radiology_pubmed(query: str, max_results: int = 5, older_only: bool = False) -> str:
+def search_radiology_pubmed(query: str, max_results: int = 5, date_filter: str = "any") -> str:
     full_query = f"({query}) AND {RADIOLOGY_JOURNALS}"
-    if older_only:
-        full_query += ' AND ("2023"[pdat] OR "2022"[pdat] OR "2021"[pdat] OR "2020"[pdat] OR "2019"[pdat] OR "2018"[pdat] OR "2017"[pdat] OR "2016"[pdat])'
+    current_year = time.strftime("%Y")
+    if date_filter == "recent":
+        full_query += f' AND ("{current_year}"[pdat] OR "{int(current_year)-1}"[pdat])'
+    elif date_filter == "1-3years":
+        full_query += f' AND ("{int(current_year)-2}"[pdat] OR "{int(current_year)-3}"[pdat])'
+    elif date_filter == "older":
+        full_query += f' AND ("{int(current_year)-4}"[pdat] OR "{int(current_year)-5}"[pdat] OR "{int(current_year)-6}"[pdat] OR "{int(current_year)-7}"[pdat] OR "{int(current_year)-8}"[pdat] OR "{int(current_year)-9}"[pdat] OR "{int(current_year)-10}"[pdat])'
     try:
         esearch_res = _pubmed_get(
             PUBMED_ESEARCH_URL,
@@ -273,15 +278,14 @@ tools = [
             "description": (
                 "Search PubMed for articles in Radiology, RadioGraphics, and AJNR "
                 "to retrieve titles, dates, DOIs, and PMIDs. "
-                "If older_only is true, filters to articles published 2016-2023 "
-                "where free open-access copies are much more likely."
+                "Use date_filter to control recency: 'recent' (<1 year), '1-3years' (1-3 years), 'older' (>3 years), 'any' (all dates)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Medical or radiology search keywords"},
                     "max_results": {"type": "integer", "default": 5},
-                    "older_only": {"type": "boolean", "default": False, "description": "Filter to articles from 2016-2023 (higher free PDF hit rate)"},
+                    "date_filter": {"type": "string", "enum": ["any", "recent", "1-3years", "older"], "default": "any", "description": "Date range filter"},
                 },
                 "required": ["query"],
             },
@@ -419,7 +423,7 @@ with st.expander("How to use this — click to expand"):
 - Be specific — *"vessel wall imaging in intracranial aneurysms"* finds more relevant papers than just *"aneurysm"*
 - If you get too few results, broaden the terms
 - The AI reads the results and writes a summary for you — you don't need to scan through them yourself
-- **Toggle "Prioritise free PDFs" to search older articles (2016-2023)** — RSNA/AJNR journals have a 12-month embargo on free access. Recent articles are unlikely to have free copies. Articles older than 12 months are far more likely to be available for free.
+- **Use the date filter** — RSNA/AJNR journals have a 12-month embargo on free access. Recent articles (last 1 year) are unlikely to have free copies. Articles 3+ years old are far more likely to be free.
 """)
 
 st.markdown("")
@@ -433,9 +437,18 @@ user_query = st.text_input(
 )
 
 # Free PDF filter toggle
-older_only = st.toggle(
-    "Prioritise free PDFs (search older articles 2016-2023)",
-    help="RSNA/AJNR articles have a 12-month embargo. Older articles are far more likely to have free open-access copies.",
+date_filter = st.radio(
+    "Publication date range",
+    options=["recent", "1-3years", "older", "any"],
+    format_func=lambda x: {
+        "recent": "Last 1 year (most recent, fewer free PDFs)",
+        "1-3years": "1-3 years (balanced)",
+        "older": "3+ years (most likely to be free)",
+        "any": "All dates",
+    }[x],
+    index=3,
+    help="RSNA/AJNR journals have a 12-month embargo. Older articles are more likely to have free open-access copies.",
+    horizontal=True,
 )
 
 st.markdown("")
@@ -472,7 +485,7 @@ if st.session_state.get("_trigger") and user_query:
                 "role": "system",
                 "content": (
                     "You are Jan's personal radiology research assistant. "
-                    f"Step 1: Search PubMed{' with older_only=true to find articles from 2016-2023 with free PDFs' if older_only else ''}. "
+                    "Step 1: Search PubMed with the date_filter provided. "
                     "Step 2: For EVERY article, call get_free_pdf once with its PMID and DOI. "
                     "This function checks all 5 legal OA sources at once (Unpaywall, PMC, "
                     "Europe PMC, Semantic Scholar, medRxiv/bioRxiv) and returns the first "
@@ -485,7 +498,7 @@ if st.session_state.get("_trigger") and user_query:
                     "Format with clear headings and bullet points."
                 ),
             },
-            {"role": "user", "content": f"Find relevant publications for: {user_query}" + (" (older articles only, 2016-2023)" if older_only else "")},
+            {"role": "user", "content": f"Find relevant publications for: {user_query} (date_filter={date_filter})"},
         ]
 
         # Progress indicators
