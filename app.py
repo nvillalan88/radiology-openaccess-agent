@@ -48,9 +48,9 @@ st.set_page_config(
 # --- CSS ---
 st.markdown("""
 <style>
-    /* Responsive: constrain on desktop, full width on mobile */
+    /* Constrain content width on desktop without breaking scrollbar */
     @media (min-width: 768px) {
-        .stApp {
+        .stMainBlock {
             max-width: 720px;
             margin: 0 auto;
         }
