@@ -44,10 +44,12 @@ st.set_page_config(
 # --- CSS ---
 st.markdown("""
 <style>
-    /* Clean, spacious feel */
-    .stApp {
-        max-width: 720px;
-        margin: 0 auto;
+    /* Responsive: constrain on desktop, full width on mobile */
+    @media (min-width: 768px) {
+        .stApp {
+            max-width: 720px;
+            margin: 0 auto;
+        }
     }
 
     /* Big comfortable inputs */
@@ -71,35 +73,11 @@ st.markdown("""
         transition: all 0.2s;
     }
 
-    /* Example chips */
-    .chip-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.5rem;
-        margin-bottom: 1.5rem;
-    }
-    .chip {
-        background-color: #f0f7f4;
-        border: 1px solid #c8dccd;
-        color: #2c6e49;
-        padding: 0.5rem 1rem;
-        border-radius: 20px;
-        font-size: 0.9rem;
-        cursor: pointer;
-        transition: all 0.15s;
-    }
-    .chip:hover {
-        background-color: #2c6e49;
-        color: white;
-        border-color: #2c6e49;
-    }
-
-    /* Status steps */
-    .step-done {
-        color: #2c6e49;
-    }
-    .step-pending {
-        color: #999;
+    /* Prevent tiny button text on mobile */
+    @media (max-width: 480px) {
+        .stButton > button {
+            font-size: 1rem;
+        }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -342,13 +320,15 @@ user_query = st.text_input(
     label_visibility="collapsed",
 )
 
-# Example chips
+# Example chips — 2 columns on mobile, 5 on desktop
 st.markdown("**Or tap an example to get started:**")
-cols = st.columns(len(EXAMPLE_QUERIES))
-for i, q in enumerate(EXAMPLE_QUERIES):
-    if cols[i].button(q, key=f"chip_{i}", use_container_width=True):
-        user_query = q
-        st.session_state["_trigger"] = True
+for i in range(0, len(EXAMPLE_QUERIES), 2):
+    pair = EXAMPLE_QUERIES[i:i+2]
+    cols = st.columns(len(pair))
+    for j, q in enumerate(pair):
+        if cols[j].button(q, key=f"chip_{i+j}", use_container_width=True):
+            user_query = q
+            st.session_state["_trigger"] = True
 
 st.markdown("")
 
